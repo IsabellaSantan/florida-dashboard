@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Preview the Florida ICE data</title>
+<style>
+ /* Same look as the dashboard (index.html) */
+ *{box-sizing:border-box}
+ body{margin:0;background:#f5f6f8;color:#191919;font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+ .wrap{max-width:1200px;margin:0 auto;padding:20px}
+ h1{font-size:22px;margin:0 0 2px}
+ p{margin:0;color:#595959}
+ .bar{display:flex;gap:14px;flex-wrap:wrap;align-items:end;margin:16px 0 12px}
+ label{display:flex;flex-direction:column;gap:4px;font-size:12px;color:#595959;font-weight:600}
+ select,input,button,.dl a{font:inherit;color:#191919;padding:7px 10px;border:1px solid #cfd3d8;border-radius:6px;background:#fff}
+ input{width:260px;max-width:100%}
+ button{cursor:pointer} button:disabled{opacity:.45;cursor:default}
+ .card{background:#fff;border:1px solid rgba(11,11,11,.1);border-radius:10px;padding:16px 18px}
+ .row{display:flex;gap:10px;flex-wrap:wrap;justify-content:space-between;align-items:center;margin-bottom:10px}
+ .dl a{text-decoration:none;display:inline-block;margin:2px 0} .dl a:hover{background:#eef0f3}
+ .scroll{max-height:560px;overflow:auto;border:1px solid rgba(11,11,11,.1);border-radius:8px}
+ table{border-collapse:collapse;font-size:13px;width:100%}
+ th,td{padding:7px 10px;border-bottom:1px solid #f0f1f3;text-align:left;white-space:nowrap}
+ th{position:sticky;top:0;background:#f7f8fa;color:#595959}
+ .note{font-size:12px;margin-top:12px}
+</style>
+</head>
+<body>
+<div class="wrap">
+ <h1>Preview the Florida ICE data</h1>
+ <p>Browse or search the rows, then download the full file.</p>
+ <div class="bar">
+  <label>Data set<select id="set"></select></label>
+  <label>Year<select id="year"></select></label>
+  <label>Search any column<input id="search" type="search" placeholder="e.g. Krome or Honduras"></label>
+ </div>
+ <div class="card">
+  <div class="row"><span id="info" role="status"></span><span class="dl" id="downloads"></span></div>
+  <div class="scroll" tabindex="0" aria-label="Data table"><table><thead id="head"></thead><tbody id="body"></tbody></table></div>
+  <div class="row" style="margin:10px 0 0"><button id="prev">Previous</button><span id="page"></span><button id="next">Next</button></div>
+ </div>
+ <p class="note" id="note"></p>
+</div>
+<script>
+// ---- The two data sets. When a new year is added to data/, add it to "years" here.
+const SETS = {
+  florida_detention_stays: {label: "Detention stays", prefix: "", years: [2026, 2025, 2024, 2023, 2022, 2021],
+    note: "One row per detention stay, not per person. 2021 and most of 2022 are incomplete. A blank stay length means no book-out date. Source: ICE records provided by the Deportation Data Project."},
+  florida_i213: {label: "I-213 arrest forms", prefix: "FY", years: [2025, 2024, 2023, 2022],
+    note: "One row per form filed by a Florida ICE office. Blank children columns mean none were recorded, not that the person has no children. FY2022 starts in December 2021 and FY2025 ends in August 2025. Source: records obtained and released by the Guardian."}};
+const PAGE = 50;                       // rows shown at a time
+const $ = id => document.getElementById(id);
+let header = [], rows = [], found = [], page = 0, request = 0;
+
+// Read CSV text into rows, handling quoted values such as "MIAMI, FL, DOCKET CONTROL OFFICE"
+function parseCSV(text){
+  return text.trim().split(/\r?\n/).map(line =>
+    [...line.matchAll(/(?:^|,)(?:"((?:[^"]|"")*)"|([^,]*))/g)].map(m => m[1] !== undefined ? m[1].replace(/""/g, '"') : m[2]));
+}
+function fillYears(){
+  const s = SETS[$("set").value];
+  $("year").replaceChildren(...s.years.map(y => new Option(s.prefix + y, "_" + s.prefix + y)), new Option("All years", ""));
+}
+async function load(){
+  const name = $("set").value, mine = ++request;       // ignore a slow file if another was picked since
+  $("note").textContent = SETS[name].note;
+  $("downloads").replaceChildren("Download all years: ", ...["xlsx", "csv", "parquet"].flatMap(ext => {
+    const a = document.createElement("a");
+    a.href = `data/${name}.${ext}`; a.textContent = {xlsx: "Excel", csv: "CSV", parquet: "Parquet"}[ext];
+    return [a, " "];
+  }));
+  header = []; rows = []; show("Loading…");
+  try {
+    const reply = await fetch(`data/${name}${$("year").value}.csv`);
+    if (!reply.ok) throw new Error(reply.status);
+    const parsed = parseCSV(await reply.text());
+    if (mine !== request) return;
+    header = parsed[0]; rows = parsed.slice(1);
+    search();
+  } catch (e) { if (mine === request) show("Could not load this file. Try again, or use the download links."); }
+}
+function search(){
+  const q = $("search").value.trim().toLowerCase();
+  found = q ? rows.filter(r => r.some(v => v.toLowerCase().includes(q))) : rows;
+  page = 0; show();
+}
+function show(message){
+  if (message) found = [];
+  const pages = Math.max(1, Math.ceil(found.length / PAGE));
+  const line = (values, tag) => { const tr = document.createElement("tr");
+    values.forEach(v => { const c = document.createElement(tag); c.textContent = v; tr.append(c); }); return tr; };
+  $("head").replaceChildren(line(header.map(h => h.replace(/_/g, " ")), "th"));
+  $("body").replaceChildren(...found.slice(page * PAGE, (page + 1) * PAGE).map(r => line(r, "td")));
+  $("info").textContent = message || `${found.length.toLocaleString()} rows`;
+  $("page").textContent = message ? "" : `Page ${(page + 1).toLocaleString()} of ${pages.toLocaleString()}`;
+  $("prev").disabled = page === 0; $("next").disabled = page >= pages - 1;
+}
+Object.entries(SETS).forEach(([key, s]) => $("set").add(new Option(s.label, key)));
+$("set").onchange = () => { fillYears(); load(); };
+$("year").onchange = load;
+$("search").oninput = search;
+$("prev").onclick = () => { page--; show(); };
+$("next").onclick = () => { page++; show(); };
+fillYears(); load();
+</script>
+</body>
+</html>
